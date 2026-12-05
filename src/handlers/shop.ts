@@ -116,7 +116,7 @@ export async function handleCategorySelect(ctx: Context) {
 
   const kb = new InlineKeyboard();
   for (const prod of products) {
-    const displayPrice = (userRole === "dwkandar" && prod.dwkandarPrice != null) ? prod.dwkandarPrice : (userRole === "vip" && prod.vipPrice != null) ? prod.vipPrice : prod.price;
+    const displayPrice = (userRole === "jama3at" && prod.jama3atPrice != null) ? prod.jama3atPrice : (userRole === "dwkandar" && prod.dwkandarPrice != null) ? prod.dwkandarPrice : (userRole === "vip" && prod.vipPrice != null) ? prod.vipPrice : prod.price;
     kb.text(`${prod.title} - ${displayPrice.toLocaleString()} دینار`, `prod_${prod.id}`).row();
   }
   const backTarget = category.parentId ? `cat_${category.parentId}` : "back_shop";
