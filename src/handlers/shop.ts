@@ -268,6 +268,9 @@ export async function handleConfirmBuy(ctx: Context) {
       return;
     }
 
+    let createdOrderId: number;
+    let updatedUser: { debt: number } | null = null;
+
     if (product.autoDeliver) {
       const stockItem = await prisma.stockItem.findFirst({
         where: { productId: prodId, sold: false },
@@ -287,8 +290,9 @@ export async function handleConfirmBuy(ctx: Context) {
       const order = await prisma.order.create({
         data: { userId: user.id, productId: prodId, delivered: true },
       });
+      createdOrderId = order.id;
 
-      await prisma.user.update({
+      updatedUser = await prisma.user.update({
         where: { id: user.id },
         data: { debt: { increment: actualPrice } },
       });
@@ -299,6 +303,10 @@ export async function handleConfirmBuy(ctx: Context) {
       });
 
       await ctx.api.sendMessage(telegramUserId, t.purchaseSuccess(stockItem.content), { parse_mode: "HTML" });
+      await ctx.api.sendMessage(
+        telegramUserId,
+        t.buyerOrderReceipt(createdOrderId, categoryName, product.title, actualPrice, updatedUser.debt)
+      );
     } else {
       try {
         await ctx.editMessageText(t.confirmBuyApproved(categoryName, product.title, actualPrice));
@@ -307,13 +315,18 @@ export async function handleConfirmBuy(ctx: Context) {
       const order = await prisma.order.create({
         data: { userId: user.id, productId: prodId, delivered: false },
       });
+      createdOrderId = order.id;
 
-      await prisma.user.update({
+      updatedUser = await prisma.user.update({
         where: { id: user.id },
         data: { debt: { increment: actualPrice } },
       });
 
       await ctx.api.sendMessage(telegramUserId, t.purchaseManualSuccess);
+      await ctx.api.sendMessage(
+        telegramUserId,
+        t.buyerOrderReceipt(createdOrderId, categoryName, product.title, actualPrice, updatedUser.debt)
+      );
 
       const deliverKb = new InlineKeyboard().text("✅ Done", `admin_deliver_${order.id}`);
       for (const adminId of config.adminIds) {
@@ -327,7 +340,6 @@ export async function handleConfirmBuy(ctx: Context) {
       }
     }
 
-    const updatedUser = await prisma.user.findUnique({ where: { id: user.id } });
     const prodInfo = await prisma.product.findUnique({ where: { id: prodId }, include: { category: true } });
     if (updatedUser && prodInfo) {
       const msg = t.orderNotifyAdmin(
@@ -412,7 +424,7 @@ export async function handleUserMessage(ctx: Context) {
 
     const product = await prisma.product.findUnique({
       where: { id: state.data.productId },
-      include: { category: true },
+      include: { category: { include: { parent: true } } },
     });
     if (!product) { clearUserState(ctx.from!.id); return true; }
 
@@ -420,14 +432,22 @@ export async function handleUserMessage(ctx: Context) {
       data: { userId: state.data.userId, productId: product.id, delivered: false },
     });
 
-    await prisma.user.update({
+    const updatedUser = await prisma.user.update({
       where: { id: state.data.userId },
       data: { debt: { increment: state.data.actualPrice } },
     });
 
     clearUserState(ctx.from!.id);
 
+    const categoryName = product.category.parent
+      ? `${product.category.parent.name} > ${product.category.name}`
+      : product.category.name;
+
     await ctx.reply(`✅ ئەکاونتەکەت وەرگیرا!\n\n💰 ${state.data.actualPrice.toLocaleString()} دینار زیادکرا بە قەرزەکەت.`);
+    await ctx.api.sendMessage(
+      ctx.from!.id,
+      t.buyerOrderReceipt(order.id, categoryName, product.title, state.data.actualPrice, updatedUser.debt)
+    );
 
     const doneKb = new InlineKeyboard().text("✅ Done", `personal_done_${order.id}_${ctx.from!.id}`);
     for (const adminId of config.adminIds) {

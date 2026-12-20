@@ -36,6 +36,8 @@ export const t = {
   purchaseSuccess: (content: string) =>
     `کڕینەکەت سەرکەوتوو بوو!\n\nئەمە بەرهەمەکەتە:\n\n<code>${content}</code>\n\nسوپاس بۆ کڕینەکەت!`,
   purchaseManualSuccess: "✅ داواکاریەکەت تۆمارکرا!\n\n⏳ بەرهەمەکەت ئامادە دەکرێت و بۆت دەنێردرێت.\nتکایە چاوەڕوان بە.",
+  buyerOrderReceipt: (orderId: number, category: string, productTitle: string, price: number, debt: number) =>
+    `🧾 وەسڵی کڕین\n\n📋 داواکاری: #${orderId}\n📦 ${category} > ${productTitle}\n💰 نرخ: ${price.toLocaleString()} دینار\n💳 کۆی قەرز: ${debt.toLocaleString()} دینار`,
   manualOrderNotify: (orderId: number, name: string, username: string | undefined, productTitle: string, category: string, price: number) =>
     `🔔 Manual Order!\n\n📋 Order #${orderId}\n👤 ${name}${username ? ` (@${username})` : ""}\n📦 ${category} > ${productTitle}\n💰 Price: ${price.toLocaleString()} IQD\n\nPlease prepare and deliver the product.`,
   deliverOrder: "📬 Deliver",
