@@ -25,6 +25,12 @@ export const t = {
   outOfStock: "❌ ئەم بەرهەمە بەردەست نییە.",
   buy: "🛒 بیکڕە",
   back: "🔙 گەڕانەوە",
+  confirmBuy: (category: string, title: string, price: number) =>
+    `⚠️ دڵنیابوونەوە لە کڕین\n\n📂 بەش: ${category}\n📦 بەرهەم: ${title}\n💰 نرخ: ${price.toLocaleString()} دینار\n\nئایا دڵنیایت دەتەوێت ئەم بەرهەمە بکڕیت؟`,
+  confirmBuyApproved: (category: string, title: string, price: number) =>
+    `✅ کڕینەکە پەسەندکرا\n\n📂 بەش: ${category}\n📦 بەرهەم: ${title}\n💰 نرخ: ${price.toLocaleString()} دینار`,
+  confirmBuyYes: "✅ بەڵێ، بیکڕە",
+  confirmBuyNo: "❌ پاشگەزبوونەوە",
 
   // Purchase
   purchaseSuccess: (content: string) =>

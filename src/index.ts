@@ -11,6 +11,7 @@ import {
   handleCategorySelect,
   handleProductSelect,
   handleBuy,
+  handleConfirmBuy,
   handleBackShop,
   handlePersonalDone,
   handleCancelPersonal,
@@ -75,6 +76,7 @@ bot.callbackQuery("back_main", handleStart);
 bot.callbackQuery(/^cat_\d+$/, handleCategorySelect);
 bot.callbackQuery(/^prod_\d+$/, handleProductSelect);
 bot.callbackQuery(/^buy_\d+$/, handleBuy);
+bot.callbackQuery(/^confirm_buy_\d+$/, handleConfirmBuy);
 bot.callbackQuery("back_shop", handleBackShop);
 bot.callbackQuery(/^personal_done_/, handlePersonalDone);
 bot.callbackQuery("cancel_personal", handleCancelPersonal);

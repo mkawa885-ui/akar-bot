@@ -5,6 +5,7 @@ import { t } from "../texts";
 import { ensureUser } from "./user";
 
 const userState = new Map<number, { action: string; data: Record<string, any> }>();
+const buyingUsers = new Set<number>();
 
 export function getUserState(userId: number) {
   return userState.get(userId);
@@ -165,7 +166,7 @@ export async function handleBuy(ctx: Context) {
 
   const product = await prisma.product.findUnique({
     where: { id: prodId },
-    include: { category: true },
+    include: { category: { include: { parent: true } } },
   });
   if (!product) return;
 
@@ -188,92 +189,172 @@ export async function handleBuy(ctx: Context) {
     return;
   }
 
-  if (product.personalAccount) {
-    userState.set(ctx.from!.id, {
-      action: "personal_account",
-      data: { productId: prodId, userId: user.id, actualPrice },
-    });
-    const kb = new InlineKeyboard().text(t.cancel, "cancel_personal");
-    await ctx.api.sendMessage(ctx.from!.id, "ئیمەیڵ و پاسۆڕدی ئەکاونتەکە بنێرە، هەر کە کارەکە تەواو بوو ئاگادارت دەکەمەوە لە بۆت.");
-    return;
-  }
-
-  if (product.autoDeliver) {
-    const stockItem = await prisma.stockItem.findFirst({
+  if (!product.personalAccount && product.autoDeliver) {
+    const stockCount = await prisma.stockItem.count({
       where: { productId: prodId, sold: false },
-      orderBy: { createdAt: "asc" },
     });
-
-    if (!stockItem) {
+    if (stockCount === 0) {
       const kb = new InlineKeyboard().text(t.back, "back_main");
       await ctx.editMessageText(t.outOfStock, { reply_markup: kb });
       return;
     }
-
-    const order = await prisma.order.create({
-      data: { userId: user.id, productId: prodId, delivered: true },
-    });
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { debt: { increment: actualPrice } },
-    });
-
-    await prisma.stockItem.update({
-      where: { id: stockItem.id },
-      data: { sold: true, orderId: order.id },
-    });
-
-    await ctx.api.sendMessage(ctx.from!.id, t.purchaseSuccess(stockItem.content), { parse_mode: "HTML" });
-  } else {
-    const order = await prisma.order.create({
-      data: { userId: user.id, productId: prodId, delivered: false },
-    });
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { debt: { increment: actualPrice } },
-    });
-
-    await ctx.api.sendMessage(ctx.from!.id, t.purchaseManualSuccess);
-
-    const deliverKb = new InlineKeyboard().text("✅ Done", `admin_deliver_${order.id}`);
-    for (const adminId of config.adminIds) {
-      try {
-        await ctx.api.sendMessage(
-          adminId,
-          t.manualOrderNotify(order.id, ctx.from!.first_name || "?", ctx.from!.username, product.title, product.category.name, actualPrice),
-          { reply_markup: deliverKb }
-        );
-      } catch {}
-    }
   }
 
-  const updatedUser = await prisma.user.findUnique({ where: { id: user.id } });
-  const prodInfo = await prisma.product.findUnique({ where: { id: prodId }, include: { category: true } });
-  if (updatedUser && prodInfo) {
-    const msg = t.orderNotifyAdmin(
-      ctx.from!.first_name || "?",
-      ctx.from!.username,
-      prodInfo.title,
-      prodInfo.category.name,
-      actualPrice,
-      updatedUser.debt
-    );
-    for (const adminId of config.adminIds) {
-      try { await ctx.api.sendMessage(adminId, msg); } catch {}
+  const categoryName = product.category.parent
+    ? `${product.category.parent.name} > ${product.category.name}`
+    : product.category.name;
+
+  const kb = new InlineKeyboard()
+    .text(t.confirmBuyYes, `confirm_buy_${product.id}`)
+    .row()
+    .text(t.confirmBuyNo, `prod_${product.id}`);
+
+  await ctx.editMessageText(t.confirmBuy(categoryName, product.title, actualPrice), { reply_markup: kb });
+}
+
+export async function handleConfirmBuy(ctx: Context) {
+  const telegramUserId = ctx.from!.id;
+  if (buyingUsers.has(telegramUserId)) {
+    await ctx.answerCallbackQuery();
+    return;
+  }
+
+  buyingUsers.add(telegramUserId);
+  try {
+    await ctx.answerCallbackQuery();
+    await ensureUser(ctx);
+
+    const prodId = parseInt(ctx.callbackQuery!.data!.replace("confirm_buy_", ""));
+
+    const product = await prisma.product.findUnique({
+      where: { id: prodId },
+      include: { category: { include: { parent: true } } },
+    });
+    if (!product) return;
+
+    if (!product.enabled) {
+      const kb = new InlineKeyboard().text(t.back, "back_main");
+      await ctx.editMessageText(t.productUnavailable, { reply_markup: kb });
+      return;
     }
 
-    if (prodInfo.autoDeliver) {
-      const remaining = await prisma.stockItem.count({
-        where: { productId: prodId, sold: false },
+    const user = await prisma.user.findUnique({
+      where: { telegramId: BigInt(telegramUserId) },
+    });
+    if (!user) return;
+
+    const actualPrice = (user.role === "jama3at" && product.jama3atPrice != null) ? product.jama3atPrice : (user.role === "dwkandar" && product.dwkandarPrice != null) ? product.dwkandarPrice : (user.role === "vip" && product.vipPrice != null) ? product.vipPrice : product.price;
+
+    if (user.debtLimit > 0 && (user.debt + actualPrice) > user.debtLimit) {
+      const kb = new InlineKeyboard().text(t.back, "back_main");
+      await ctx.editMessageText(t.debtLimitReached, { reply_markup: kb });
+      return;
+    }
+
+    const categoryName = product.category.parent
+      ? `${product.category.parent.name} > ${product.category.name}`
+      : product.category.name;
+
+    if (product.personalAccount) {
+      try {
+        await ctx.editMessageText(t.confirmBuyApproved(categoryName, product.title, actualPrice));
+      } catch {}
+      userState.set(telegramUserId, {
+        action: "personal_account",
+        data: { productId: prodId, userId: user.id, actualPrice },
       });
-      if (remaining <= prodInfo.lowStockAlert && remaining > 0) {
-        for (const adminId of config.adminIds) {
-          try { await ctx.api.sendMessage(adminId, t.lowStockAlert(prodInfo.title, remaining)); } catch {}
+      const kb = new InlineKeyboard().text(t.cancel, "cancel_personal");
+      await ctx.api.sendMessage(telegramUserId, "ئیمەیڵ و پاسۆڕدی ئەکاونتەکە بنێرە، هەر کە کارەکە تەواو بوو ئاگادارت دەکەمەوە لە بۆت.");
+      return;
+    }
+
+    if (product.autoDeliver) {
+      const stockItem = await prisma.stockItem.findFirst({
+        where: { productId: prodId, sold: false },
+        orderBy: { createdAt: "asc" },
+      });
+
+      if (!stockItem) {
+        const kb = new InlineKeyboard().text(t.back, "back_main");
+        await ctx.editMessageText(t.outOfStock, { reply_markup: kb });
+        return;
+      }
+
+      try {
+        await ctx.editMessageText(t.confirmBuyApproved(categoryName, product.title, actualPrice));
+      } catch {}
+
+      const order = await prisma.order.create({
+        data: { userId: user.id, productId: prodId, delivered: true },
+      });
+
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { debt: { increment: actualPrice } },
+      });
+
+      await prisma.stockItem.update({
+        where: { id: stockItem.id },
+        data: { sold: true, orderId: order.id },
+      });
+
+      await ctx.api.sendMessage(telegramUserId, t.purchaseSuccess(stockItem.content), { parse_mode: "HTML" });
+    } else {
+      try {
+        await ctx.editMessageText(t.confirmBuyApproved(categoryName, product.title, actualPrice));
+      } catch {}
+
+      const order = await prisma.order.create({
+        data: { userId: user.id, productId: prodId, delivered: false },
+      });
+
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { debt: { increment: actualPrice } },
+      });
+
+      await ctx.api.sendMessage(telegramUserId, t.purchaseManualSuccess);
+
+      const deliverKb = new InlineKeyboard().text("✅ Done", `admin_deliver_${order.id}`);
+      for (const adminId of config.adminIds) {
+        try {
+          await ctx.api.sendMessage(
+            adminId,
+            t.manualOrderNotify(order.id, ctx.from!.first_name || "?", ctx.from!.username, product.title, product.category.name, actualPrice),
+            { reply_markup: deliverKb }
+          );
+        } catch {}
+      }
+    }
+
+    const updatedUser = await prisma.user.findUnique({ where: { id: user.id } });
+    const prodInfo = await prisma.product.findUnique({ where: { id: prodId }, include: { category: true } });
+    if (updatedUser && prodInfo) {
+      const msg = t.orderNotifyAdmin(
+        ctx.from!.first_name || "?",
+        ctx.from!.username,
+        prodInfo.title,
+        prodInfo.category.name,
+        actualPrice,
+        updatedUser.debt
+      );
+      for (const adminId of config.adminIds) {
+        try { await ctx.api.sendMessage(adminId, msg); } catch {}
+      }
+
+      if (prodInfo.autoDeliver) {
+        const remaining = await prisma.stockItem.count({
+          where: { productId: prodId, sold: false },
+        });
+        if (remaining <= prodInfo.lowStockAlert && remaining > 0) {
+          for (const adminId of config.adminIds) {
+            try { await ctx.api.sendMessage(adminId, t.lowStockAlert(prodInfo.title, remaining)); } catch {}
+          }
         }
       }
     }
+  } finally {
+    buyingUsers.delete(telegramUserId);
   }
 }
 
