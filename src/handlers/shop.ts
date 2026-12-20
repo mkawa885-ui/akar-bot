@@ -398,14 +398,33 @@ export async function handlePersonalDone(ctx: Context) {
   const parts = ctx.callbackQuery!.data!.replace("personal_done_", "").split("_");
   const orderId = parseInt(parts[0]);
   const buyerId = parseInt(parts[1]);
-  await prisma.order.update({
+  const existing = await prisma.order.findUnique({ where: { id: orderId } });
+  if (!existing) {
+    await ctx.api.sendMessage(ctx.from!.id, "❌ Order not found.");
+    return;
+  }
+  const order = await prisma.order.update({
     where: { id: orderId },
     data: { delivered: true },
+    include: { user: true, product: { include: { category: { include: { parent: true } } } } },
   });
+  let sent = false;
   try {
     await ctx.api.sendMessage(buyerId, "پیرۆزە!\nکارەکە تەواوکرا✅");
+    sent = true;
   } catch {}
-  await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
+  try {
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
+  } catch {}
+  const catName = order.product.category.parent
+    ? `${order.product.category.parent.name} > ${order.product.category.name}`
+    : order.product.category.name;
+  await ctx.api.sendMessage(
+    ctx.from!.id,
+    sent
+      ? t.orderDeliveredTo(order.id, order.user.firstName || "?", order.user.username, catName, order.product.title)
+      : t.orderDeliverFailed(order.id, order.user.firstName || "?", order.user.username, catName, order.product.title)
+  );
 }
 
 export async function handleCancelPersonal(ctx: Context) {

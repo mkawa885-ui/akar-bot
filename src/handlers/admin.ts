@@ -653,9 +653,24 @@ export async function handleAdminCallback(ctx: Context) {
     await ctx.editMessageText(t.pendingOrders, { reply_markup: kb });
   } else if (data.startsWith("admin_deliver_")) {
     const orderId = parseInt(data.replace("admin_deliver_", ""));
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { user: true, product: { include: { category: { include: { parent: true } } } } },
+    });
+    if (!order) {
+      await ctx.editMessageText("❌ Order not found.");
+      return;
+    }
     adminState.set(ctx.from!.id, { action: "deliver_order", data: { orderId } });
     const kb = new InlineKeyboard().text(t.cancel, "admin_cancel");
-    await ctx.editMessageText(t.enterDeliveryContent, { reply_markup: kb });
+    const buyerLabel = `${order.user.firstName || "?"}${order.user.username ? ` (@${order.user.username})` : ""}`;
+    const catName = order.product.category.parent
+      ? `${order.product.category.parent.name} > ${order.product.category.name}`
+      : order.product.category.name;
+    await ctx.editMessageText(
+      `📋 Order #${order.id}\n👤 ${buyerLabel}\n📦 ${catName} > ${order.product.title}\n\n${t.enterDeliveryContent}`,
+      { reply_markup: kb }
+    );
   } else if (data === "admin_search") {
     adminState.set(ctx.from!.id, { action: "search_stock" });
     const kb = new InlineKeyboard().text(t.cancel, "admin_cancel");
@@ -1122,7 +1137,7 @@ export async function handleAdminMessage(ctx: Context) {
     case "deliver_order": {
       const order = await prisma.order.findUnique({
         where: { id: state.data.orderId },
-        include: { user: true },
+        include: { user: true, product: { include: { category: { include: { parent: true } } } } },
       });
       if (!order) {
         clearAdminState(ctx.from.id);
@@ -1134,14 +1149,23 @@ export async function handleAdminMessage(ctx: Context) {
         data: { delivered: true },
       });
       clearAdminState(ctx.from.id);
-      await ctx.reply(t.orderDelivered);
+      const catName = order.product.category.parent
+        ? `${order.product.category.parent.name} > ${order.product.category.name}`
+        : order.product.category.name;
+      let sent = false;
       try {
         await ctx.api.sendMessage(
           Number(order.user.telegramId),
           `${t.orderDeliveredNotify(text)}\n\nپیرۆزە!\nکارەکە تەواوکرا✅`,
           { parse_mode: "HTML" }
         );
+        sent = true;
       } catch {}
+      await ctx.reply(
+        sent
+          ? t.orderDeliveredTo(order.id, order.user.firstName || "?", order.user.username, catName, order.product.title)
+          : t.orderDeliverFailed(order.id, order.user.firstName || "?", order.user.username, catName, order.product.title)
+      );
       return true;
     }
     case "search_stock": {

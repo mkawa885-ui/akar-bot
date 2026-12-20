@@ -43,6 +43,10 @@ export const t = {
   deliverOrder: "📬 Deliver",
   enterDeliveryContent: "Enter the product content to send to the buyer:",
   orderDelivered: "✅ Product delivered to buyer!",
+  orderDeliveredTo: (orderId: number, name: string, username: string | null | undefined, category: string, productTitle: string) =>
+    `✅ Account sent to ${name}${username ? ` (@${username})` : ""}!\n\n📋 Order #${orderId}\n📦 ${category} > ${productTitle}`,
+  orderDeliverFailed: (orderId: number, name: string, username: string | null | undefined, category: string, productTitle: string) =>
+    `⚠️ Order #${orderId} marked as delivered, but could not message ${name}${username ? ` (@${username})` : ""}.\n📦 ${category} > ${productTitle}`,
   orderDeliveredNotify: (content: string) =>
     `بەرهەمەکەت ئامادەیە!\n\nئەمە بەرهەمەکەتە:\n\n<code>${content}</code>\n\nسوپاس بۆ کڕینەکەت!`,
   pendingOrders: "📬 Pending Orders",
