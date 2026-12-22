@@ -8,6 +8,106 @@ import { buildPurchaseSummary } from "./user";
 
 const adminState = new Map<number, { action: string; data?: any }>();
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function formatStockItemsForExport(items: { content: string }[]): string {
+  const isMultiLine = items.some((i) => i.content.includes("\n"));
+  return isMultiLine
+    ? items.map((i) => i.content.trim()).join("\n\n------------------------------\n\n")
+    : items.map((i) => i.content.trim()).join("\n");
+}
+
+function sanitizeFilename(name: string): string {
+  const cleaned = name
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 60);
+  return cleaned || "stock";
+}
+
+async function sendReturnedStockFile(
+  ctx: Context,
+  chatId: number,
+  title: string,
+  items: { content: string }[],
+  caption: string
+) {
+  const content = formatStockItemsForExport(items);
+  const date = new Date().toISOString().slice(0, 10);
+  const fileName = `deleted-${sanitizeFilename(title)}-${date}.txt`;
+  const safeCaption = caption.length > 1024 ? caption.slice(0, 1021) + "..." : caption;
+  await ctx.api.sendDocument(chatId, new InputFile(Buffer.from(content, "utf-8"), fileName), {
+    caption: safeCaption,
+  });
+}
+
+async function sendReturnedStockMessages(
+  ctx: Context,
+  chatId: number,
+  header: string,
+  items: { content: string }[]
+) {
+  const isMultiLine = items.some((i) => i.content.includes("\n"));
+  const separator = isMultiLine ? "\n\n------------------------------\n\n" : "\n";
+  const escapedHeader = escapeHtml(header);
+  const maxBodyLen = 3500;
+
+  const chunks: { raw: string; escaped: string }[] = [];
+  let currentRaw = "";
+  let currentEscaped = "";
+
+  for (const item of items) {
+    const raw = item.content.trim();
+    const escapedItem = escapeHtml(raw);
+    if (!currentEscaped) {
+      if (escapedItem.length <= maxBodyLen) {
+        currentRaw = raw;
+        currentEscaped = escapedItem;
+      } else {
+        const rawPieces = raw.match(/[\s\S]{1,1500}/g) || [];
+        for (const piece of rawPieces) {
+          chunks.push({ raw: piece, escaped: escapeHtml(piece) });
+        }
+      }
+    } else if ((currentEscaped + separator + escapedItem).length <= maxBodyLen) {
+      currentRaw += separator + raw;
+      currentEscaped += separator + escapedItem;
+    } else {
+      chunks.push({ raw: currentRaw, escaped: currentEscaped });
+      if (escapedItem.length <= maxBodyLen) {
+        currentRaw = raw;
+        currentEscaped = escapedItem;
+      } else {
+        currentRaw = "";
+        currentEscaped = "";
+        const rawPieces = raw.match(/[\s\S]{1,1500}/g) || [];
+        for (const piece of rawPieces) {
+          chunks.push({ raw: piece, escaped: escapeHtml(piece) });
+        }
+      }
+    }
+  }
+  if (currentEscaped) chunks.push({ raw: currentRaw, escaped: currentEscaped });
+
+  for (let idx = 0; idx < chunks.length; idx++) {
+    const prefix = idx === 0 ? `${escapedHeader}\n\n` : "";
+    const msg = `${prefix}<code>${chunks[idx].escaped}</code>`;
+    try {
+      await ctx.api.sendMessage(chatId, msg, { parse_mode: "HTML" });
+    } catch {
+      const plainPrefix = idx === 0 ? `${header}\n\n` : "";
+      await ctx.api.sendMessage(chatId, `${plainPrefix}${chunks[idx].raw}`.slice(0, 4096));
+    }
+  }
+}
+
 export function getAdminState(userId: number) {
   return adminState.get(userId);
 }
@@ -265,16 +365,37 @@ export async function handleAdminCallback(ctx: Context) {
     const prodId = parseInt(parts[1]);
     const where = type === "all" ? { productId: prodId } : { productId: prodId, sold: false };
     const prod = await prisma.product.findUnique({ where: { id: prodId } });
-    const unsoldItems = await prisma.stockItem.findMany({ where: { productId: prodId, sold: false } });
-    const deleted = await prisma.stockItem.deleteMany({ where });
+    const unsoldItems = await prisma.stockItem.findMany({
+      where: { productId: prodId, sold: false },
+      orderBy: { createdAt: "asc" },
+    });
     const title = prod?.title || "?";
     if (unsoldItems.length > 0) {
-      const content = unsoldItems.map(i => i.content).join("\n");
-      const msg = `✅ ${deleted.count} stock deleted from "${title}"\n\n<code>${content}</code>`;
-      const chunks = msg.match(/[\s\S]{1,4000}/g) || [];
-      for (const chunk of chunks) {
-        await ctx.api.sendMessage(ctx.from!.id, chunk, { parse_mode: "HTML" });
+      try {
+        await sendReturnedStockFile(
+          ctx,
+          ctx.from!.id,
+          title,
+          unsoldItems,
+          `📦 Deleted stock from "${title}" (${unsoldItems.length} unsold item(s))`
+        );
+      } catch (err) {
+        console.error("Failed to send stock backup file:", err);
+        await ctx.api.sendMessage(ctx.from!.id, `❌ Failed to send backup .txt file — stock for "${title}" was NOT deleted.`);
+        return;
       }
+    }
+    const deleted = await prisma.stockItem.deleteMany({ where });
+    try {
+      await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
+    } catch {}
+    if (unsoldItems.length > 0) {
+      await sendReturnedStockMessages(
+        ctx,
+        ctx.from!.id,
+        `✅ ${deleted.count} stock deleted from "${title}"`,
+        unsoldItems
+      );
     } else {
       await ctx.api.sendMessage(ctx.from!.id, `✅ ${deleted.count} stock deleted from "${title}"`);
     }
@@ -471,19 +592,34 @@ export async function handleAdminCallback(ctx: Context) {
     // Leaf category — delete it directly
     const products = await prisma.product.findMany({
       where: { categoryId: catId },
-      include: { stockItems: { where: { sold: false } } },
+      include: { stockItems: { where: { sold: false }, orderBy: { createdAt: "asc" } } },
     });
-    await prisma.category.delete({ where: { id: catId } });
-    if (products.some(p => p.stockItems.length > 0)) {
-      for (const prod of products) {
-        if (prod.stockItems.length > 0) {
-          const content = prod.stockItems.map(i => i.content).join("\n");
-          const msg = `📦 ${prod.title} (${prod.stockItems.length}):\n\n<code>${content}</code>`;
-          const chunks = msg.match(/[\s\S]{1,4000}/g) || [];
-          for (const chunk of chunks) {
-            await ctx.api.sendMessage(ctx.from!.id, chunk, { parse_mode: "HTML" });
-          }
+    for (const prod of products) {
+      if (prod.stockItems.length > 0) {
+        try {
+          await sendReturnedStockFile(
+            ctx,
+            ctx.from!.id,
+            prod.title,
+            prod.stockItems,
+            `📦 Stock from "${prod.title}" (${prod.stockItems.length} item(s))`
+          );
+        } catch (err) {
+          console.error("Failed to send category stock backup file:", err);
+          await ctx.api.sendMessage(ctx.from!.id, `❌ Failed to send backup .txt file — category "${category.name}" was NOT deleted.`);
+          return;
         }
+      }
+    }
+    await prisma.category.delete({ where: { id: catId } });
+    for (const prod of products) {
+      if (prod.stockItems.length > 0) {
+        await sendReturnedStockMessages(
+          ctx,
+          ctx.from!.id,
+          `📦 ${prod.title} (${prod.stockItems.length}):`,
+          prod.stockItems
+        );
       }
     }
     await ctx.api.sendMessage(ctx.from!.id, `✅ "${category.name}" deleted!`);
@@ -526,20 +662,35 @@ export async function handleAdminCallback(ctx: Context) {
     const subId = parseInt(data.replace("admin_delsubcat_", ""));
     const subcat = await prisma.category.findUnique({
       where: { id: subId },
-      include: { products: { include: { stockItems: { where: { sold: false } } } } },
+      include: { products: { include: { stockItems: { where: { sold: false }, orderBy: { createdAt: "asc" } } } } },
     });
     if (!subcat) return;
-    await prisma.category.delete({ where: { id: subId } });
-    if (subcat.products.some(p => p.stockItems.length > 0)) {
-      for (const prod of subcat.products) {
-        if (prod.stockItems.length > 0) {
-          const content = prod.stockItems.map(i => i.content).join("\n");
-          const msg = `📦 ${prod.title} (${prod.stockItems.length}):\n\n<code>${content}</code>`;
-          const chunks = msg.match(/[\s\S]{1,4000}/g) || [];
-          for (const chunk of chunks) {
-            await ctx.api.sendMessage(ctx.from!.id, chunk, { parse_mode: "HTML" });
-          }
+    for (const prod of subcat.products) {
+      if (prod.stockItems.length > 0) {
+        try {
+          await sendReturnedStockFile(
+            ctx,
+            ctx.from!.id,
+            prod.title,
+            prod.stockItems,
+            `📦 Stock from "${prod.title}" (${prod.stockItems.length} item(s))`
+          );
+        } catch (err) {
+          console.error("Failed to send subcat stock backup file:", err);
+          await ctx.api.sendMessage(ctx.from!.id, `❌ Failed to send backup .txt file — sub-category "${subcat.name}" was NOT deleted.`);
+          return;
         }
+      }
+    }
+    await prisma.category.delete({ where: { id: subId } });
+    for (const prod of subcat.products) {
+      if (prod.stockItems.length > 0) {
+        await sendReturnedStockMessages(
+          ctx,
+          ctx.from!.id,
+          `📦 ${prod.title} (${prod.stockItems.length}):`,
+          prod.stockItems
+        );
       }
     }
     await ctx.api.sendMessage(ctx.from!.id, `✅ Sub-category "${subcat.name}" deleted!`);
@@ -598,16 +749,34 @@ export async function handleAdminCallback(ctx: Context) {
   } else if (data.startsWith("admin_delprod_")) {
     const prodId = parseInt(data.replace("admin_delprod_", ""));
     const prod = await prisma.product.findUnique({ where: { id: prodId } });
-    const items = await prisma.stockItem.findMany({ where: { productId: prodId, sold: false } });
-    await prisma.product.delete({ where: { id: prodId } });
+    const items = await prisma.stockItem.findMany({
+      where: { productId: prodId, sold: false },
+      orderBy: { createdAt: "asc" },
+    });
     const title = prod?.title || "?";
     if (items.length > 0) {
-      const content = items.map(i => i.content).join("\n");
-      const msg = `✅ "${title}" deleted!\n\n📦 Stock returned (${items.length}):\n\n<code>${content}</code>`;
-      const chunks = msg.match(/[\s\S]{1,4000}/g) || [];
-      for (const chunk of chunks) {
-        await ctx.api.sendMessage(ctx.from!.id, chunk, { parse_mode: "HTML" });
+      try {
+        await sendReturnedStockFile(
+          ctx,
+          ctx.from!.id,
+          title,
+          items,
+          `📦 Deleted product "${title}" (${items.length} unsold item(s))`
+        );
+      } catch (err) {
+        console.error("Failed to send product stock backup file:", err);
+        await ctx.api.sendMessage(ctx.from!.id, `❌ Failed to send backup .txt file — product "${title}" was NOT deleted.`);
+        return;
       }
+    }
+    await prisma.product.delete({ where: { id: prodId } });
+    if (items.length > 0) {
+      await sendReturnedStockMessages(
+        ctx,
+        ctx.from!.id,
+        `✅ "${title}" deleted!\n\n📦 Stock returned (${items.length}):`,
+        items
+      );
     } else {
       await ctx.api.sendMessage(ctx.from!.id, `✅ "${title}" deleted!`);
     }
@@ -1320,7 +1489,7 @@ export async function handleAdminDocument(ctx: Context) {
       const filePath = `https://api.telegram.org/file/bot${(await import("../config")).config.botToken}/${file.file_path}`;
       const response = await fetch(filePath);
       const buffer = Buffer.from(await response.arrayBuffer());
-      const text = buffer.toString("utf-8");
+      const text = buffer.toString("utf-8").replace(/^\uFEFF/, "");
 
       let items: string[];
       if (text.includes("------")) {
