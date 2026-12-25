@@ -7,6 +7,7 @@ import { t } from "../texts";
 import { buildPurchaseSummary } from "./user";
 
 const adminState = new Map<number, { action: string; data?: any }>();
+const lastUsersList = new Map<number, string>();
 
 function escapeHtml(text: string): string {
   return text
@@ -856,6 +857,7 @@ export async function handleAdminCallback(ctx: Context) {
     await ctx.editMessageText("Select role to view users:", { reply_markup: kb });
   } else if (data.startsWith("admin_users_")) {
     const role = data.replace("admin_users_", "");
+    lastUsersList.set(ctx.from!.id, data);
     const isDebtView = role === "debt";
     const where: any = isDebtView ? { debt: { gt: 0 } } : { approved: true };
     if (!isDebtView && role !== "all") where.role = role;
@@ -910,7 +912,7 @@ export async function handleAdminCallback(ctx: Context) {
       .text(t.setDebtLimit, `admin_setlimit_${user.id}`).row()
       .text("📄 Purchase History", `admin_history_${user.id}`).row()
       .text(t.revokeAccess, `admin_revoke_${user.id}`).row()
-      .text(t.back, "admin_users");
+      .text(t.back, lastUsersList.get(ctx.from!.id) || "admin_users");
     await ctx.editMessageText(text, { reply_markup: kb });
   } else if (data.startsWith("admin_role_")) {
     const userId = parseInt(data.replace("admin_role_", ""));
@@ -954,17 +956,17 @@ export async function handleAdminCallback(ctx: Context) {
   } else if (data.startsWith("admin_partialdebt_")) {
     const userId = parseInt(data.replace("admin_partialdebt_", ""));
     adminState.set(ctx.from!.id, { action: "partial_debt", data: { userId } });
-    const kb = new InlineKeyboard().text(t.cancel, "admin_cancel");
+    const kb = new InlineKeyboard().text(t.cancel, `admin_cleardebt_${userId}`);
     await ctx.editMessageText("Enter the amount to deduct (number in IQD):", { reply_markup: kb });
   } else if (data.startsWith("admin_adddebt_")) {
     const userId = parseInt(data.replace("admin_adddebt_", ""));
     adminState.set(ctx.from!.id, { action: "add_debt", data: { userId } });
-    const kb = new InlineKeyboard().text(t.cancel, "admin_cancel");
+    const kb = new InlineKeyboard().text(t.cancel, `admin_user_${userId}`);
     await ctx.editMessageText(t.enterDebtAmount, { reply_markup: kb });
   } else if (data.startsWith("admin_setlimit_")) {
     const userId = parseInt(data.replace("admin_setlimit_", ""));
     adminState.set(ctx.from!.id, { action: "set_debt_limit", data: { userId } });
-    const kb = new InlineKeyboard().text(t.cancel, "admin_cancel");
+    const kb = new InlineKeyboard().text(t.cancel, `admin_user_${userId}`);
     await ctx.editMessageText(t.enterDebtLimit, { reply_markup: kb });
   } else if (data.startsWith("admin_history_")) {
     const userId = parseInt(data.replace("admin_history_", ""));
