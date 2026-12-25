@@ -851,28 +851,39 @@ export async function handleAdminCallback(ctx: Context) {
       .text("🏪 Dwkandar", "admin_users_dwkandar").row()
       .text("👥 Jama3at", "admin_users_jama3at").row()
       .text("👥 All Users", "admin_users_all").row()
+      .text("💰 Debt", "admin_users_debt").row()
       .text(t.back, "back_admin");
     await ctx.editMessageText("Select role to view users:", { reply_markup: kb });
   } else if (data.startsWith("admin_users_")) {
     const role = data.replace("admin_users_", "");
-    const where: any = { approved: true };
-    if (role !== "all") where.role = role;
+    const isDebtView = role === "debt";
+    const where: any = isDebtView ? { debt: { gt: 0 } } : { approved: true };
+    if (!isDebtView && role !== "all") where.role = role;
     const users = await prisma.user.findMany({
       where,
       include: { _count: { select: { orders: true } } },
-      orderBy: { createdAt: "desc" },
+      orderBy: isDebtView ? { debt: "desc" } : { createdAt: "desc" },
     });
     if (users.length === 0) {
       const kb = new InlineKeyboard().text(t.back, "admin_users");
-      await ctx.editMessageText(t.noUsers, { reply_markup: kb });
+      await ctx.editMessageText(isDebtView ? "✅ No users have debt." : t.noUsers, { reply_markup: kb });
       return;
     }
     const kb = new InlineKeyboard();
     for (const user of users) {
-      const label = `${user.firstName || "?"} - ${user.debt.toLocaleString()} IQD (${user._count.orders})`;
+      const prefix = isDebtView && !user.approved ? "🚫 " : "";
+      const label = `${prefix}${user.firstName || "?"} - ${user.debt.toLocaleString()} IQD (${user._count.orders})`;
       kb.text(label, `admin_user_${user.id}`).row();
     }
     kb.text(t.back, "admin_users");
+    if (isDebtView) {
+      const totalDebt = users.reduce((sum, u) => sum + u.debt, 0);
+      await ctx.editMessageText(
+        `💰 Users with Debt (${users.length})\nTotal Debt: ${totalDebt.toLocaleString()} IQD`,
+        { reply_markup: kb }
+      );
+      return;
+    }
     const roleLabel = role === "all" ? "All" : role === "vip" ? "VIP" : role === "dwkandar" ? "Dwkandar" : role === "jama3at" ? "Jama3at" : "Standard";
     await ctx.editMessageText(`👥 ${roleLabel} Users:`, { reply_markup: kb });
   } else if (data.startsWith("admin_user_")) {
